@@ -1,0 +1,17 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synchrotron-mono"
+version = "1.0.0"
+description = "Synchrotron double-crystal monochromator thermal drift microbatch gradient accumulation and invariant alignment engine"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+synchrotron-mono = "synchrotron_mono.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

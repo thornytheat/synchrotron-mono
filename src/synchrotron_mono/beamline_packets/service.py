@@ -24,7 +24,11 @@ def _has_finite_channels(frame: CrystalTelemetryFrame, bragg_limit: float) -> bo
         frame.bragg_urad, frame.ln2_flow_lpm, frame.heat_load_w,
         frame.photon_flux_log, frame.grad_pitch, frame.grad_roll,
     )
-    return all(math.isfinite(v) for v in vals) and abs(frame.bragg_urad) <= bragg_limit
+    if not all(math.isfinite(v) for v in vals) or abs(frame.bragg_urad) > bragg_limit:
+        return False
+    if frame.ring_current_ma is not None and not math.isfinite(frame.ring_current_ma):
+        return False
+    return True
 
 
 def is_active_frame(frame: CrystalTelemetryFrame, *, bragg_limit: float = 1e12) -> bool:

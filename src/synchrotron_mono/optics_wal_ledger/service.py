@@ -6,7 +6,7 @@ import hashlib
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from synchrotron_mono.mirror_shard_fold.contracts import CompensatedPair
 from synchrotron_mono.mirror_shard_fold.service import fold_pair_value
@@ -128,6 +128,23 @@ class OpticsWalLedger:
             ).fetchall()
             return tuple(_to_commit(r) for r in rows)
 
+    def batch_key_exists(self, batch_key: str) -> bool:
+        """O(1) primary-key existence probe so the commit hot path never loads history."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM mirror_commits WHERE batch_key=? LIMIT 1",
+                (batch_key,),
+            ).fetchone()
+            return row is not None
+
+    def get_commit(self, batch_key: str) -> MirrorCommitRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM mirror_commits WHERE batch_key=? LIMIT 1",
+                (batch_key,),
+            ).fetchone()
+            return _to_commit(row) if row is not None else None
+
     def list_quarantine(self, beamline_id: str) -> tuple[QuarantineEntry, ...]:
         with self._lock:
             rows = self._conn.execute(
@@ -205,8 +222,20 @@ class OpticsWalLedger:
                 self._conn.execute("ROLLBACK")
                 raise
 
-    def retract_commit(self, beamline_id: str, batch_key: str) -> RetractionOutcome:
-        """Retract a late or corrupt commit and recompute exact compensated offsets."""
+    def retract_commit(
+        self,
+        beamline_id: str,
+        batch_key: str,
+        *,
+        recompute: Callable[[tuple[MirrorCommitRecord, ...]], tuple[float, float, int]] | None = None,
+    ) -> RetractionOutcome:
+        """Retract a late or corrupt commit and recompute exact compensated offsets.
+
+        When ``recompute`` is supplied it replays the surviving commit aggregates
+        through the caller's deterministic scheduler so the fence revision matches
+        a from-scratch sharded/whole-batch recomputation.  Without it the ledger
+        falls back to exact compensated summation of stored per-commit deltas.
+        """
         now_ns = time.time_ns()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -218,26 +247,34 @@ class OpticsWalLedger:
                     raise LedgerNotFoundError(f"commit {batch_key} not found for {beamline_id}")
                 prev_ver = self._head_version_unlocked(beamline_id)
                 self._conn.execute("UPDATE mirror_commits SET retracted=1 WHERE batch_key=?", (batch_key,))
-                active = self._conn.execute(
-                    "SELECT delta_pitch_urad, delta_roll_urad, batch_key FROM mirror_commits "
+                active_rows = self._conn.execute(
+                    "SELECT delta_pitch_urad, delta_roll_urad, batch_key, pitch_grad_sum, "
+                    "roll_grad_sum, weight_sum, active_frames, optics_version, mirror_count, "
+                    "canonical_digest, retracted, created_at_ns, beamline_id "
+                    "FROM mirror_commits "
                     "WHERE beamline_id=? AND retracted=0 ORDER BY optics_version ASC, batch_key ASC",
                     (beamline_id,),
                 ).fetchall()
-                p_pair, r_pair = CompensatedPair(), CompensatedPair()
-                for row in active:
-                    p_pair = fold_pair_value(p_pair, float(row["delta_pitch_urad"]))
-                    r_pair = fold_pair_value(r_pair, float(row["delta_roll_urad"]))
+                active_records = tuple(_to_commit(row) for row in active_rows)
+                if recompute is not None:
+                    p_value, r_value, step_index = recompute(active_records)
+                else:
+                    p_pair, r_pair = CompensatedPair(), CompensatedPair()
+                    for row in active_rows:
+                        p_pair = fold_pair_value(p_pair, float(row["delta_pitch_urad"]))
+                        r_pair = fold_pair_value(r_pair, float(row["delta_roll_urad"]))
+                    p_value, r_value, step_index = p_pair.total, r_pair.total, len(active_rows)
                 new_ver = prev_ver + 1
-                keys = ",".join(str(r["batch_key"]) for r in active)
+                keys = ",".join(str(r["batch_key"]) for r in active_rows)
                 digest = hashlib.sha256(f"retract:{beamline_id}:{batch_key}:{keys}".encode()).hexdigest()
                 self._conn.execute(
                     _INS_REV,
-                    (beamline_id, new_ver, prev_ver, len(active), p_pair.total, r_pair.total,
+                    (beamline_id, new_ver, prev_ver, step_index, p_value, r_value,
                      digest, "retracted_recompute", now_ns),
                 )
                 self._conn.execute("COMMIT")
                 return RetractionOutcome(
-                    beamline_id, batch_key, prev_ver, new_ver, p_pair.total, r_pair.total, len(active)
+                    beamline_id, batch_key, prev_ver, new_ver, p_value, r_value, len(active_rows)
                 )
             except Exception:
                 self._conn.execute("ROLLBACK")

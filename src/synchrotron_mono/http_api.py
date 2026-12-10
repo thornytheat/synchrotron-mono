@@ -28,6 +28,7 @@ ROUTE_TABLE: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/routes", "description": "List available API routes"},
     {"method": "POST", "path": "/api/v1/beamline/commit", "description": "Commit idempotent calibration batch"},
     {"method": "GET", "path": "/api/v1/beamline/revisions", "description": "Query WAL revisions and quarantine audit"},
+    {"method": "GET", "path": "/api/v1/beamline/field-scope", "description": "Query learned field-condition profile and protection scope events"},
     {"method": "POST", "path": "/api/v1/beamline/rollback", "description": "Roll back optics version and fence workers"},
     {"method": "POST", "path": "/api/v1/beamline/retract", "description": "Retract late mirror batch and recompute"},
 )
@@ -71,6 +72,11 @@ class BeamlineRouter:
                 if not vals or not vals[0].strip():
                     raise PacketValidationError("query parameter beamline_id is required")
                 return HTTPStatus.OK, self._pipeline.get_revisions(vals[0].strip())
+            if upper == "GET" and path == "/api/v1/beamline/field-scope":
+                vals = query.get("beamline_id")
+                if not vals or not vals[0].strip():
+                    raise PacketValidationError("query parameter beamline_id is required")
+                return HTTPStatus.OK, self._pipeline.field_scope_snapshot(vals[0].strip())
             if upper == "POST" and path == "/api/v1/beamline/commit":
                 return self._handle_commit(self._parse_json(body))
             if upper == "POST" and path == "/api/v1/beamline/rollback":
@@ -95,6 +101,9 @@ class BeamlineRouter:
         if not isinstance(payload["frames"], list):
             raise PacketValidationError("frames must be a JSON array")
         frames = tuple(CrystalTelemetryFrame.from_dict(item) for item in payload["frames"])
+        field_profile = payload.get("field_profile")
+        if field_profile is not None and not isinstance(field_profile, dict):
+            raise PacketValidationError("field_profile must be a JSON object")
         req = PacketSliceRequest(
             str(payload["beamline_id"]), str(payload["batch_key"]),
             int(payload["cutoff_cycle_ns"]), frames, int(payload.get("expected_optics_version", 0)),
@@ -103,6 +112,7 @@ class BeamlineRouter:
             req,
             microbatch_size=int(payload.get("microbatch_size", 4)),
             strict_version=bool(payload.get("strict_version", False)),
+            field_profile=field_profile,
         )
         return (HTTPStatus.OK if res["idempotent_replay"] else HTTPStatus.CREATED), res
 

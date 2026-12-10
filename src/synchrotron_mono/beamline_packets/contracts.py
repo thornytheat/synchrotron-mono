@@ -35,12 +35,16 @@ class CrystalTelemetryFrame:
     is_padding: bool = False
     sentinel_flag: bool = False
     optics_version: int = 0
+    # Optional storage-ring beam-current channel (mA). Absent in legacy fixtures;
+    # when present it participates in ring-current drop detection alongside flux.
+    ring_current_ma: float | None = None
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> CrystalTelemetryFrame:
         missing = [field for field in _REQUIRED_FIELDS if field not in payload]
         if missing:
             raise PacketValidationError(f"missing telemetry fields: {', '.join(missing)}")
+        ring_current = payload.get("ring_current_ma")
         return cls(
             frame_id=str(payload["frame_id"]), beamline_id=str(payload["beamline_id"]),
             mirror_key=str(payload["mirror_key"]), ring_cycle_ns=int(payload["ring_cycle_ns"]),
@@ -51,6 +55,7 @@ class CrystalTelemetryFrame:
             is_padding=bool(payload.get("is_padding", False)),
             sentinel_flag=bool(payload.get("sentinel_flag", False)),
             optics_version=int(payload.get("optics_version", 0)),
+            ring_current_ma=None if ring_current is None else float(ring_current),
         )
 
     def to_dict(self) -> dict[str, Any]:

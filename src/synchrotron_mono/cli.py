@@ -48,11 +48,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bench_cmd.add_argument("--items", type=int, default=1600, help="Total telemetry frames")
     bench_cmd.add_argument("--batches", type=int, default=16, help="Number of microbatches")
+    bench_cmd.add_argument(
+        "--history-batches", type=int, default=0,
+        help="Seed this many committed batches and probe commit latency vs history",
+    )
 
     sub.add_parser(
         "fault-replay",
-        help="Run 6-schedule parity suite plus stale-version, retraction, and rollback drills",
+        help="Run 6-schedule parity suite plus stale-version, retraction, rollback, "
+             "two-mirror protection, concurrency, and history-bound drills",
     )
+    fuzz_cmd = sub.add_parser(
+        "fuzz",
+        help="Adversarial fault drill alias for fault-replay (two-mirror faults, scope, race)",
+    )
+
+    run_cmd = sub.add_parser(
+        "run",
+        help="Alias for demo: run end-to-end sample crystal calibration",
+    )
+    run_cmd.add_argument(
+        "--sample-dir",
+        type=Path,
+        default=_default_sample_dir(),
+        help="Directory containing sample crystal telemetry JSON fixtures",
+    )
+    run_cmd.add_argument("--db-path", type=str, default=":memory:", help="SQLite ledger path")
 
     serve_cmd = sub.add_parser(
         "serve",
@@ -75,7 +96,7 @@ def run_cli(argv: Sequence[str] | None = None) -> tuple[int, str]:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    if args.command == "demo":
+    if args.command in ("demo", "run"):
         pipeline = MonochromatorPipeline(db_path=args.db_path)
         try:
             payload = pipeline.run_demo(sample_dir=args.sample_dir)
@@ -91,11 +112,17 @@ def run_cli(argv: Sequence[str] | None = None) -> tuple[int, str]:
                 batches=args.batches,
             )
             payload = {"mode": "bench", **result.to_dict()}
+            if getattr(args, "history_batches", 0) and args.history_batches > 0:
+                mid = max(1, args.history_batches // 4)
+                payload["history_scaling"] = pipeline.run_history_scaling_probe(
+                    history_sizes=(0, mid, args.history_batches),
+                    scan_frames=min(args.items, 512),
+                )
             return 0, json.dumps(payload, indent=2, sort_keys=True)
         finally:
             pipeline.close()
 
-    if args.command == "fault-replay":
+    if args.command in ("fault-replay", "fuzz"):
         pipeline = MonochromatorPipeline(db_path=":memory:")
         try:
             payload = pipeline.run_fault_replay()

@@ -21,8 +21,10 @@ PYTHONPATH=src python3 -m synchrotron_mono.cli demo
 # Throughput, p95 latency, and tracemalloc linear-memory probe
 PYTHONPATH=src python3 -m synchrotron_mono.cli bench --items 1600 --batches 16
 
-# Cross-schedule invariance and rollback/retraction fault replay
+# Cross-schedule invariance, two-mirror field-protection, rollback/retraction, concurrency, and history-bound drills
 PYTHONPATH=src python3 -m synchrotron_mono.cli fault-replay
+# `fuzz` is an alias for fault-replay; `run` is an alias for `demo`.
+PYTHONPATH=src python3 -m synchrotron_mono.cli fuzz
 
 # Start local HTTP API server
 PYTHONPATH=src python3 -m synchrotron_mono.cli serve --host 127.0.0.1 --port 8080
@@ -37,7 +39,7 @@ The codebase is organized as a strict directed acyclic graph of seven domain sub
 | `beamline_packets` | Causal injection-cycle window cutoff, shutter-closed/padding/sentinel mask exclusion, deduplication, and canonical `(mirror_key, ring_cycle_ns, frame_id)` ordering. |
 | `bragg_angle_norm` | Shift-anchored centered moments for Bragg pitch micro-radians, LN2 cooling flow, and white-beam heat load with zero-variance, empty-beam, and extreme flux-spike guards. |
 | `mirror_shard_fold` | Error-free compensated `(hi, lo)` pair arithmetic with compressed residual expansion and sorted mirror-key folding for exact parity and drift-free retraction cancellation. |
-| `photon_drift_fence` | Robust median/MAD outlier mirror attenuation and ring-dump quarantine gate, max-shifted log-domain flux weight normalization, and stale optics-version rejection. |
+| `photon_drift_fence` | Robust median/MAD outlier mirror attenuation and ring-dump quarantine gate, max-shifted log-domain flux weight normalization, stale optics-version rejection; two-mirror physical-channel detection (ring-current/flux collapse, LN2 cutoff, heat surge) with per-beamline field profiles and `mirror_local`/`beamline_local`/`ring_shared` protection-scope arbitration. |
 | `piezo_grad_sched` | Microbatch piezo-drift gradient accumulation, L2 norm clipping, inverse-decay injection-cycle learning rate schedule, and strict optics-version epoch fencing. |
 | `optics_wal_ledger` | Thread-safe SQLite WAL persistence (`optics_revisions`, `mirror_commits`, `drift_quarantine`) using `BEGIN IMMEDIATE` optimistic locking, idempotent batch keys, retraction recomputation, and rollback fencing. |
 | `beam_parity_suite` | Six-schedule invariance probe (`full`, `single`, `micro`, `shuffled`, `multi_mirror`, `padded`) plus `tracemalloc` O(N) linear-memory scaling verification. |
@@ -48,10 +50,11 @@ When running `serve`, the `ThreadingHTTPServer` exposes JSON endpoints:
 
 - `GET /healthz`: Service health and SQLite WAL journal mode.
 - `GET /routes`: Registered endpoint catalog.
-- `POST /api/v1/beamline/commit`: Commit an idempotent crystal telemetry calibration batch (`beamline_id`, `batch_key`, `cutoff_cycle_ns`, `expected_optics_version`, `frames`).
+- `POST /api/v1/beamline/commit`: Commit an idempotent crystal telemetry calibration batch (`beamline_id`, `batch_key`, `cutoff_cycle_ns`, `expected_optics_version`, `frames`, optional `microbatch_size`, `strict_version`, `field_profile`). Responses include `quarantined_mirrors`, `protection_scope`, `field_protection` (scope + alarms), and `canonical_digest`; replaying a retracted batch key returns `409`.
 - `GET /api/v1/beamline/revisions?beamline_id=<ID>`: Inspect revision history, committed batches, quarantined mirrors, and active piezo accumulator state.
+- `GET /api/v1/beamline/field-scope?beamline_id=<ID>`: Inspect the bounded learned field-condition profile and capped ring-scope event log.
 - `POST /api/v1/beamline/rollback`: Roll back a beamline to `target_version`, invalidating newer commits and advancing the monotonic fencing epoch.
-- `POST /api/v1/beamline/retract`: Retract a late or corrupt `batch_key` and recompute compensated offsets from remaining active commits.
+- `POST /api/v1/beamline/retract`: Retract a late or corrupt `batch_key` and recompute compensated offsets from surviving commits via scheduler replay.
 
 ## Phase 2 Roadmap
 

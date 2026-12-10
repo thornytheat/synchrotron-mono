@@ -185,3 +185,31 @@ class PiezoGradientScheduler:
         for chunk in microbatches:
             working = self.accumulate_folded(working, chunk, incoming_optics_version=epoch)
         return self.apply_step(working, expected_optics_version=epoch)
+
+    def replay_commit_records(
+        self,
+        state: PiezoAccumulatorState,
+        commits: Iterable[object],
+    ) -> PiezoAccumulatorState:
+        """Replay persisted commit scalar aggregates in version order.
+
+        Used by rollback/retraction recomputation so that sharded, whole-batch,
+        and post-rollback trajectories are derived from the same compensated
+        accumulation + single macro-step schedule.  Each commit record only needs
+        the ``pitch_grad_sum``/``roll_grad_sum``/``weight_sum``/``active_frames``
+        attributes (duck-typed, so the ledger layer stays decoupled).
+        """
+        working = state
+        for commit in commits:
+            working = self.accumulate_scalars(
+                working,
+                pitch_sum=float(getattr(commit, "pitch_grad_sum")),
+                roll_sum=float(getattr(commit, "roll_grad_sum")),
+                weight_sum=float(getattr(commit, "weight_sum")),
+                frame_count=int(getattr(commit, "active_frames")),
+                incoming_optics_version=working.optics_version,
+            )
+            working, _receipt = self.apply_step(
+                working, expected_optics_version=working.optics_version
+            )
+        return working

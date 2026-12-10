@@ -18,6 +18,7 @@
 | `is_padding` | `bool` | Default `false`; `true` excludes frame with zero contribution |
 | `sentinel_flag` | `bool` | Default `false`; `true` excludes frame with zero contribution |
 | `optics_version` | `int` | Calibration epoch associated with the telemetry producer |
+| `ring_current_ma` | `float \| null` | Optional storage-ring beam current in mA; when present participates in ring-current drop detection alongside `photon_flux_log` |
 
 ## 2. HTTP Endpoints
 
@@ -49,13 +50,22 @@ Request JSON:
 }
 ```
 Responses:
-- `201 Created`: New batch committed; returns `optics_version`, `canonical_digest`, `revision`, `step_receipt`, `quarantined_mirrors`.
-- `200 OK`: Idempotent replay (`idempotent_replay: true`) when `batch_key` and `canonical_digest` match an existing commit.
-- `400 Bad Request`: Missing fields or invalid numeric/frame payload.
-- `409 Conflict`: Optimistic concurrency version mismatch, stale optics epoch, or idempotency digest conflict.
+- `201 Created`: New batch committed; returns `optics_version`, `head_optics_version`, `canonical_digest`, `revision`, `step_receipt`, `quarantined_mirrors`, `attenuated_mirrors`, `protection_scope`, `field_protection`, and `field_alarms`.
+- `200 OK`: Idempotent replay (`idempotent_replay: true`) when `batch_key` and `canonical_digest` match an existing active commit. Replaying a `batch_key` whose commit was retracted or invalidated by a rollback returns `409 Conflict` (late old-epoch result is fenced).
+- `400 Bad Request`: Missing fields or invalid numeric/frame payload (including a non-object `field_profile`).
+- `409 Conflict`: Optimistic concurrency version mismatch, stale optics epoch, idempotency digest conflict, or replay of a retracted/invalidated batch key.
+
+The optional request field `field_profile` is a per-beamline operating envelope
+`{beamline_id, ring_id, baselines: [{channel, center, scale, count}]}` used for
+adaptive thresholds when site baselines differ (e.g. BL07 LN2 ≈ 18.4 L/min /
+315 W vs BL14 ≈ 21.1 L/min / 480 W). When omitted, the engine uses bounded
+profiles learned from accepted windows plus conservative physical guards.
 
 ### `GET /api/v1/beamline/revisions?beamline_id=<ID>`
 Returns `200 OK` with `current_optics_version`, `latest_revision`, `revisions`, `commits`, `quarantined`, and `accumulator_state`.
+
+### `GET /api/v1/beamline/field-scope?beamline_id=<ID>`
+Returns `200 OK` with the bounded learned `profile` (per-channel `center`/`scale`/`count`), `ring_id`, capped `recent_events`, `retained_state_count`, and `event_window_max`. State size is `O(beamlines × channels + event_window_max)`; frames are never retained.
 
 ### `POST /api/v1/beamline/rollback`
 Request JSON:
@@ -81,9 +91,9 @@ Returns `200 OK` with `retracted_batch_key`, `previous_version`, `new_optics_ver
 
 | Command | Options | Output |
 | --- | --- | --- |
-| `demo` | `--sample-dir`, `--db-path` | Structured JSON calibration summary over sample scans |
-| `bench` | `--items`, `--batches` | JSON throughput, `p95_ms`, `peak_memory_kb`, `bytes_per_item`, `linear_memory_ok` |
-| `fault-replay` | *(none)* | JSON 6-mode parity report + retraction & rollback isolation verdicts |
+| `demo` (alias `run`) | `--sample-dir`, `--db-path` | Structured JSON calibration summary over sample scans |
+| `bench` | `--items`, `--batches`, `--history-batches` | JSON throughput, `p95_ms`, `peak_memory_kb`, `bytes_per_item`, `linear_memory_ok`, and optional `history_scaling` latency-vs-history probe |
+| `fault-replay` (alias `fuzz`) | *(none)* | JSON 6-mode parity report plus retraction & rollback isolation, two-mirror field-protection, rollback/late-message concurrency, recompute-consistency, and history-bound verdicts |
 | `serve` | `--host`, `--port`, `--db-path` | Runs `ThreadingHTTPServer` until interrupted |
 
 ## 4. SQLite WAL Tables
